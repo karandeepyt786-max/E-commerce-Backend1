@@ -1,31 +1,21 @@
-//Express Main Package
+// Express Main Package
 import express from "express";
 const app = express();
 
-//other Packages
+// Other Packages
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import path from "path";
 import { v2 as cloudinary } from "cloudinary";
-import fs from "fs/promises"; // ✅ correct
+import fsSync from "fs";
+import mongoose from "mongoose";
 
-//Config Packages
+// Config Packages
 import "dotenv/config.js";
 
-//Routes
+// Routes
 import UserRoute from "./Routes/user.route.js";
 import AdminRoute from "./Routes/admin.route.js";
-import { uploadImage, emptyDirectory } from "./controller/Cloudinary.js";
-
-//Paths
-let dirPath = path.join(process.cwd(), "Public/Images/uploads/");
-
-import mongoose from "mongoose";
-import ProductsSchema from "./model/product.model.js";
-import fsSync from "fs";
-
-// Initialize models - ProductsSchema is a model, not a function
-// ProductsSchema(); 
 
 // Ensure uploads directory exists
 const uploadsDir = path.join(process.cwd(), "Public/Images/uploads/");
@@ -39,52 +29,61 @@ if (!process.env.CONNECTION_URL) {
   process.exit(1);
 }
 
-mongoose.connect(process.env.CONNECTION_URL).then(() => {
-  console.log("✅ Successfully connected to MongoDB Atlas!");
-}).catch((err) => {
-  console.error("❌ MongoDB connection error:", err.message);
-});
+mongoose
+  .connect(process.env.CONNECTION_URL)
+  .then(() => {
+    console.log("✅ Successfully connected to MongoDB Atlas!");
+  })
+  .catch((err) => {
+    console.error("❌ MongoDB connection error:", err.message);
+  });
 
-//Cloud Services
-
+// Cloud Services
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
   api_key: process.env.CLOUDINARY_API_KEY,
   api_secret: process.env.CLOUDINARY_API_SECRET,
 });
-let UploadingPath = path.join(
-  process.cwd(),
-  "Public/Images/uploads/1774914907559-Luffy.jpg",
-  
+
+// Middleware
+const allowedOrigins = [
+  "https://e-commerce-frontend1-db8c.vercel.app/",
+  "https://e-commerce-backend1-4xl3.onrender.com",
+  process.env.FRONTEND_URL,
+].filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow requests with no origin (like mobile apps or curl) or matching allowed origins
+      if (!origin || allowedOrigins.includes(origin) || origin.startsWith("http://localhost")) {
+        callback(null, true);
+      } else {
+        callback(null, true); // Dev-friendly
+      }
+    },
+    credentials: true,
+  })
 );
 
-// uploadImage(UploadingPath);
-
-// emptyDirectory(dirPath);
-
-//Middleware
-
-
-app.use(cors({ origin: "https://e-commerce-frontend1-db8c.vercel.app", credentials: true }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
+// Static file serving for uploaded product images
 app.use(
   "/Products",
-  express.static(path.join(process.cwd(), "Public/Images/uploads/")),
+  express.static(path.join(process.cwd(), "Public/Images/uploads/"))
 );
 
+// Mount API routes
 app.use("/user", UserRoute);
 app.use("/Admin", AdminRoute);
-app.use("/", (req, res) => {
-  res.send("hlo");
-  console.log("port is ",process.env.SERVER_PORT)
+app.use("/admin", AdminRoute);
+
+app.get("/", (req, res) => {
+  res.json({ status: "ok", message: "FASCO E-Commerce API is running" });
 });
 
 const PORT = process.env.SERVER_PORT || process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
-
-
-// CONNECTION_URL=mongodb://localhost:27017/   
-// SERVER_PORT=3000

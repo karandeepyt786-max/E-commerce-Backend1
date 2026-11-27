@@ -1,115 +1,126 @@
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
 import AdminSignUp from "../model/admin.signup.js";
-import { ObjectId } from "mongodb";
+import mongoose from "mongoose";
 import ProductsSchema from "../model/product.model.js";
 import { uploadImage } from "./Cloudinary.js";
 import fs from "fs/promises";
 import path from "path";
 
-AdminSignUp();
+const JWT_SECRET = process.env.JWT_SECRET || "key";
+
+const getCookieOptions = () => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+  path: "/",
+});
 
 const createAdmin = async (req, res) => {
-  const { firstName, lastName, Email, Phone, Password } = req.body;
+  try {
+    const { firstName, lastName, Email, Phone, Password } = req.body;
 
-  console.log("Admin data ", firstName);
+    if (!Email || !Password) {
+      return res.status(400).json({ status: 400, message: "Email and Password are required" });
+    }
 
-  const salt = await bcrypt.genSalt(10);
+    const isExist = await AdminSignUp.findOne({ emailAddress: Email });
+    if (isExist) {
+      return res.status(409).json({ status: 409, message: "Admin already exists with this email" });
+    }
 
-  const hash = await bcrypt.hash(Password, salt);
+    const salt = await bcrypt.genSalt(10);
+    const hash = await bcrypt.hash(Password, salt);
 
-  const isExist = await AdminSignUp.findOne({ emailAddress: Email });
-
-  let token = jwt.sign({ email: Email }, "key");
-
-  // const compare=await bcrypt.compare("z","$2b$10$qXlC.5AIUmvHWooXTN98Te4cvmPz8OVBz5pLHpLZa14x.IiUrEeXi")
-
-  // console.log("compare ",compare)
-
-  if (hash && !isExist) {
-    const User = await AdminSignUp.create({
-      firstName,
-      lastName,
+    const user = await AdminSignUp.create({
+      firstName: firstName || "",
+      lastName: lastName || "",
       emailAddress: Email,
-      phoneNumber: Phone,
+      phoneNumber: Number(Phone) || 0,
       password: hash,
     });
 
-    console.log("user created");
-    res.cookie("Admintoken", token, {
-      httpOnly: true,
-      secure: true,
-      sameSite: "none",
-      path: "/",
+    const token = jwt.sign({ email: Email }, JWT_SECRET, { expiresIn: "7d" });
+    res.cookie("Admintoken", token, getCookieOptions());
+
+    return res.status(200).json({
+      status: 200,
+      message: "Admin created successfully",
+      admin: user,
+      Email: Email,
     });
-    res.status(200).send("user created");
-  } else {
-    console.log("already exist");
-    res.status(300).send("user already exist ");
+  } catch (error) {
+    console.error("CreateAdmin error:", error);
+    return res.status(500).json({ status: 500, message: error.message || "Internal Server Error" });
   }
 };
 
 const signinAdmin = async (req, res) => {
-  const { Email, Password } = req.body;
+  try {
+    const { Email, Password } = req.body;
 
-  const isEmailExist = await AdminSignUp.findOne({ emailAddress: Email });
-
-  if (isEmailExist) {
-    let ispassword = await bcrypt.compare(Password, isEmailExist.password);
-    if (isEmailExist && ispassword) {
-      console.log("authorization succeed");
-      let token = jwt.sign({ email: Email }, "key");
-      res.cookie("Admintoken", token, {
-        httpOnly: true,
-        secure: true,
-        sameSite: "none",
-        path: "/",
-      });
-      return res.status(200).json({ status: 200, message: "signin success", Email: Email });
-    } else {
-      return res.status(300).json({ status: 300, message: "Email and Password not match" });
+    if (!Email || !Password) {
+      return res.status(400).json({ status: 400, message: "Email and Password are required" });
     }
-  } else {
-    return res.status(300).json({ status: 300, message: "Email and Password not match" });
+
+    const isEmailExist = await AdminSignUp.findOne({ emailAddress: Email });
+    if (!isEmailExist) {
+      return res.status(401).json({ status: 401, message: "Email and Password do not match" });
+    }
+
+    const ispassword = await bcrypt.compare(Password, isEmailExist.password);
+    if (!ispassword) {
+      return res.status(401).json({ status: 401, message: "Email and Password do not match" });
+    }
+
+    const token = jwt.sign({ email: Email }, JWT_SECRET, { expiresIn: "7d" });
+    res.cookie("Admintoken", token, getCookieOptions());
+
+    return res.status(200).json({
+      status: 200,
+      message: "signin success",
+      Email: Email,
+      admin: {
+        _id: isEmailExist._id,
+        firstName: isEmailExist.firstName,
+        lastName: isEmailExist.lastName,
+        emailAddress: isEmailExist.emailAddress,
+        phoneNumber: isEmailExist.phoneNumber,
+      },
+    });
+  } catch (error) {
+    console.error("SigninAdmin error:", error);
+    return res.status(500).json({ status: 500, message: error.message || "Internal Server Error" });
   }
 };
 
 const loginoutAdmin = async (req, res) => {
   try {
-    // console.log("token is ",req.cookies.token)
-    if (!req.cookies.Admintoken) {
+    const token = req.cookies?.Admintoken;
+    if (!token) {
       return res.status(401).json({ status: 401, message: "No token provided" });
     }
 
-    let Istoken = jwt.verify(req.cookies.Admintoken, "key");
+    const decoded = jwt.verify(token, JWT_SECRET);
+    const userdata = await AdminSignUp.findOne({ emailAddress: decoded.email }).select("-password");
 
-    // console.log(Istoken.email)
-
-    let userdata = await AdminSignUp.findOne({ emailAddress: Istoken.email });
-
-    if (Istoken) {
+    if (userdata) {
       return res.status(200).json({ status: 200, data: userdata });
     } else {
-      return res.status(401).json({ status: 401, message: "Invalid token" });
+      return res.status(401).json({ status: 401, message: "Admin account not found" });
     }
   } catch (err) {
     console.log("loginoutAdmin error: ", err.message);
-    return res.status(401).json({ status: 401, message: "Invalid token or error" });
+    return res.status(401).json({ status: 401, message: "Invalid or expired admin token" });
   }
 };
 
 const Logout = async (req, res) => {
-  res.clearCookie("Admintoken", {
-    httpOnly: true,
-    secure: true,
-    sameSite: "none",
-    path: "/",
-  });
-  res.status(200).send("successfully delete the cookie");
+  res.clearCookie("Admintoken", getCookieOptions());
+  return res.status(200).json({ status: 200, message: "Successfully logged out" });
 };
 
 const CreateProduct = async (req, res) => {
-  console.log("CreateProduct request received:", req.body);
   try {
     const {
       BrandName,
@@ -124,164 +135,178 @@ const CreateProduct = async (req, res) => {
       ProductTags,
     } = req.body;
 
-    const localFilePath = path.join(process.cwd(), "Public/Images/uploads/", req.file.filename);
-    
-    // Upload to Cloudinary
-    const cloudinaryResult = await uploadImage(localFilePath);
-    const imagePath = cloudinaryResult.secure_url;
-
-    // Delete local file after upload
-    try {
-      await fs.unlink(localFilePath);
-    } catch (unlinkErr) {
-      console.warn("Failed to delete local file:", unlinkErr.message);
+    if (!ProductName) {
+      return res.status(400).json({ status: 400, message: "ProductName is required" });
     }
 
-    // Handle potential array inputs that might come as single strings or arrays
+    let imagePath = "";
+    if (req.file) {
+      const localFilePath = path.join(process.cwd(), "Public/Images/uploads/", req.file.filename);
+      try {
+        const cloudinaryResult = await uploadImage(localFilePath);
+        imagePath = cloudinaryResult.secure_url;
+        try {
+          await fs.unlink(localFilePath);
+        } catch (unlinkErr) {}
+      } catch (cloudErr) {
+        console.warn("Cloudinary upload failed, using local file serving:", cloudErr.message);
+        imagePath = req.file.filename;
+      }
+    }
+
     const parseArray = (input) => {
       if (!input) return [];
-      if (Array.isArray(input)) return input;
-      return [input];
+      if (Array.isArray(input)) return input.map((s) => String(s).trim()).filter(Boolean);
+      return [String(input).trim()].filter(Boolean);
     };
+
+    const updateDoc = {
+      ProductCreatorEmail: CreatorAdmin || "admin@fasco.com",
+      ProductBrand: BrandName || "FASCO",
+      ProductName: ProductName,
+      ProductPrice: Number(ProductPrice) || 0,
+      ProductCategory: ProductCategory || "Clothes",
+      ProductStock: Number(ProductStock) || 0,
+      SizeAvailable: parseArray(Size).length > 0 ? parseArray(Size) : ["S", "M", "L", "XL"],
+      ColorAvailable: parseArray(ProductColors).length > 0 ? parseArray(ProductColors) : ["black", "blue", "red"],
+      Tags: parseArray(ProductTags),
+      DiscountCode: Number(ProductCode) || 0,
+    };
+
+    if (imagePath) {
+      updateDoc.ProductImage = imagePath;
+    }
 
     const updatedProduct = await ProductsSchema.findOneAndUpdate(
       { ProductName: ProductName },
-      {
-        ProductCreatorEmail: CreatorAdmin,
-        ProductBrand: BrandName,
-        ProductName: ProductName,
-        ProductImage: imagePath,
-        ProductPrice: Number(ProductPrice) || 0,
-        ProductCategory: ProductCategory,
-        ProductSale: 0,
-        ProductRating: 0,
-        ProductReviews: 0,
-        ProductStock: Number(ProductStock) || 0,
-        SizeAvailable: parseArray(Size),
-        ColorAvailable: parseArray(ProductColors),
-        Tags: parseArray(ProductTags),
-        DiscountCode: Number(ProductCode) || 0,
-      },
-      {
-        new: true,
-        upsert: true,
-      }
+      updateDoc,
+      { new: true, upsert: true }
     );
 
-    console.log("Product created/updated successfully");
-    res.status(200).json({
+    return res.status(200).json({
+      status: 200,
       message: "Product created/updated successfully",
       product: updatedProduct,
     });
-
   } catch (err) {
     console.error("Create Product Error details:", err);
-    res.status(500).json({ error: "Server error", details: err.message });
+    return res.status(500).json({ status: 500, error: "Server error", details: err.message });
   }
 };
 
 const GetAllProducts = async (req, res) => {
-  console.log(req.params.id);
-  console.log(req.params.sort);
   try {
-    let products;
-    
-    if (req.params.sort == "latest") {
-      products = await ProductsSchema.find()
-        .skip(9 * Number(req.params.id))
-        .limit(9);
-    } else if (req.params.sort == "low") {
-      products = await ProductsSchema.find()
-        .sort({ ProductPrice: 1 })
-        .skip(9 * Number(req.params.id))
-        .limit(9);
-    } else if (req.params.sort == "high") {
-      products = await ProductsSchema.find()
-        .sort({ ProductPrice: -1 })
-        .skip(9 * Number(req.params.id))
-        .limit(9);
-    } else if (req.params.sort == "popular") {
-      products = await ProductsSchema.find()
-        .sort({ ProductRating: -1 })
-        .skip(9 * Number(req.params.id))
-        .limit(9);
-    } else if (req.params.sort == "sales") {
-      products = await ProductsSchema.find()
-        .sort({ ProductSale: 1 })
-        .skip(9 * Number(req.params.id))
-        .limit(9);
-    } else {
-      products = await ProductsSchema.find()
-        .skip(9 * Number(req.params.id))
-        .limit(9);
+    const page = Math.max(0, Number(req.params.id) || 0);
+    const limit = 9;
+    const sort = req.params.sort;
+
+    let sortOption = { _id: -1 }; // default latest
+    if (sort === "low") {
+      sortOption = { ProductPrice: 1 };
+    } else if (sort === "high") {
+      sortOption = { ProductPrice: -1 };
+    } else if (sort === "popular") {
+      sortOption = { ProductRating: -1 };
+    } else if (sort === "sales") {
+      sortOption = { ProductSale: -1 };
     }
 
-    return res.status(200).json(products);
+    const products = await ProductsSchema.find()
+      .sort(sortOption)
+      .skip(page * limit)
+      .limit(limit);
 
+    return res.status(200).json(products);
   } catch (err) {
-    console.log("getallproducts error: ", err);
-    return res.status(500).json({ message: "getallproducts error: " + err.message });
+    console.error("GetAllProducts error: ", err);
+    return res.status(500).json({ status: 500, message: "GetAllProducts error: " + err.message });
   }
 };
 
 const GetOneProduct = async (req, res) => {
-  // const OneUser=await AdminSignUp.find()
-
-  const {id}=req.params
+  const { id } = req.params;
 
   try {
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(404).json({ error: "Invalid product ID" });
+    }
+
     const product = await ProductsSchema.findById(id);
-    res.send(product);
+    if (!product) {
+      return res.status(404).json({ error: "Product not found" });
+    }
+
+    return res.status(200).json(product);
   } catch (error) {
-    res.send("product not found ");
+    console.error("GetOneProduct error:", error);
+    return res.status(500).json({ error: "Failed to retrieve product" });
   }
-  console.log("get one product is ", id);
 };
 
 const AddSales = async (req, res) => {
-  const AllAdmin = await ProductsSchema.updateMany(
-    { ProductCategory: req.body.SaleCategory },
-    { $set: { ProductSale: req.body.SalePercentage } },
-  );
+  try {
+    const { id, Sales, SaleCategory, SalePercentage } = req.body;
 
-  req.body.SaleCategory == "All"
-    ? await ProductsSchema.updateMany(
-        {},
-        {
-          $set: {
-            ProductSale: req.body.SalePercentage,
-          },
-        },
-      )
-    : "";
-  console.log(req.body);
+    // Single product sale update
+    if (id && Sales !== undefined) {
+      const updated = await ProductsSchema.findByIdAndUpdate(
+        id,
+        { $set: { ProductSale: Number(Sales) } },
+        { new: true }
+      );
+      return res.status(200).json({
+        status: 200,
+        success: true,
+        message: "Product sale updated successfully",
+        product: updated,
+      });
+    }
+
+    // Category or All update
+    const percent = Number(SalePercentage) || 0;
+    const category = (SaleCategory || "").trim();
+
+    if (category === "All" || !category) {
+      await ProductsSchema.updateMany({}, { $set: { ProductSale: percent } });
+    } else {
+      await ProductsSchema.updateMany(
+        { ProductCategory: category },
+        { $set: { ProductSale: percent } }
+      );
+    }
+
+    return res.status(200).json({
+      status: 200,
+      success: true,
+      message: `Sale of ${percent}% applied to ${category || "All"} products successfully`,
+    });
+  } catch (err) {
+    console.error("AddSales error:", err);
+    return res.status(500).json({ status: 500, error: err.message });
+  }
 };
 
 const SortingProduct = async (req, res) => {
-  console.log(req.body);
+  try {
+    const sortBy = (req.body?.sortBy || "").toLowerCase();
+    let sortQuery = { _id: -1 };
 
-  const sorteddata = await AdminSignUp.find();
-  const Latest = sorteddata.flatMap((admin) => admin.ProductsCreated);
-  const highPrice = sorteddata
-    .flatMap((admin) => admin.ProductsCreated)
-    .sort((a, b) => Number(b.ProductPrice) - Number(a.ProductPrice));
-  const lowPrice = sorteddata
-    .flatMap((admin) => admin.ProductsCreated)
-    .sort((a, b) => Number(a.ProductPrice) - Number(b.ProductPrice));
-    
-  const Sales = sorteddata.flatMap((admin) =>
-    admin.ProductsCreated.filter((ite) => ite.ProductSale > 0),
-  );
-  const popular = sorteddata.flatMap((admin) =>
-    admin.ProductsCreated.filter((ite) => ite.ProductRating > 0),
-  );
-  console.log(Sales);
+    if (sortBy.includes("high") || sortBy.includes("hight")) {
+      sortQuery = { ProductPrice: -1 };
+    } else if (sortBy.includes("low")) {
+      sortQuery = { ProductPrice: 1 };
+    } else if (sortBy.includes("sale")) {
+      sortQuery = { ProductSale: -1 };
+    } else if (sortBy.includes("popular")) {
+      sortQuery = { ProductRating: -1 };
+    }
 
-  req.body.sortBy == "Hight price" && res.send(highPrice);
-  req.body.sortBy == "low price" && res.send(lowPrice);
-  req.body.sortBy == "Sales" && res.send(Sales);
-  req.body.sortBy == "Latest" && res.send(Latest);
-  req.body.sortBy == "Popular" && res.send(popular);
+    const products = await ProductsSchema.find().sort(sortQuery);
+    return res.status(200).json(products);
+  } catch (err) {
+    console.error("SortingProduct error:", err);
+    return res.status(500).json({ status: 500, error: err.message });
+  }
 };
 
 export default {
@@ -295,22 +320,3 @@ export default {
   AddSales,
   SortingProduct,
 };
-
-// everything about creation  [Object: null prototype] {
-//   BrandName: 'dvsdvs',
-//   ProductName: 'aqswswd',
-//   ProductPrice: '111',
-//   CreatorAdmin: 'karan',
-//   ProductCategory: 'Clothes',
-
-//   Size: [ 'S', 'M', 'L', 'XL' ],
-//   ProductColors: [
-//     'red   ', 'blue  ',
-//     'green ', 'pink  ',
-//     'gray  ', 'black ',
-//     'orange', 'cyan  ',
-//     'cyan  '
-//   ],
-//   ProductCode: '14005678352210',
-//   ProductStock: '2'
-// }
